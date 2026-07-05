@@ -121,16 +121,16 @@ fun GameCard(
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FzxsFontFamily,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    softWrap = true,
+                    lineHeight = 22.sp
                 )
                 Text(
                     text = "by $author [$engine]",
                     color = DimText,
                     fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontFamily = FzxsFontFamily
+                    fontFamily = FzxsFontFamily,
+                    softWrap = true,
+                    lineHeight = 16.sp
                 )
             }
 

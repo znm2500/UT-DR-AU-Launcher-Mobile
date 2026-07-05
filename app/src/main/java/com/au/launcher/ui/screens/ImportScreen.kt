@@ -41,6 +41,7 @@ import com.au.launcher.utils.Constants
 import com.au.launcher.utils.PackageUtils
 import com.au.launcher.viewmodel.SettingsViewModel
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.UUID
 
 class ImportViewModel(application: Application) : AndroidViewModel(application) {
@@ -54,6 +55,25 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     
     var showSuccessDialog by mutableStateOf(false)
     var errorMessage by mutableStateOf("")
+
+    private fun saveCoverLocally(uri: Uri): String? {
+        return try {
+            val context = getApplication<Application>()
+            val inputStream = context.contentResolver.openInputStream(uri)
+            val fileName = "cover_${UUID.randomUUID()}.webp"
+            val file = File(context.filesDir, fileName)
+            
+            inputStream?.use { input ->
+                file.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+            file.absolutePath
+        } catch (e: Exception) {
+            android.util.Log.e("ImportViewModel", "Failed to save cover locally", e)
+            null
+        }
+    }
 
     fun importGame(
         errorSelectApp: String,
@@ -70,13 +90,15 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         
         errorMessage = ""
         viewModelScope.launch {
+            val savedCoverPath = imgUri?.let { saveCoverLocally(it) } ?: Constants.DEFAULT_COVER
+            
             val entity = GameEntity(
                 id = "local_${UUID.randomUUID()}",
                 name = name,
                 author = author.ifBlank { "Unknown" },
                 engine = engine.ifBlank { "Unknown" },
                 packageName = packageName,
-                coverUri = imgUri?.toString() ?: Constants.DEFAULT_COVER,
+                coverUri = savedCoverPath,
                 hotScore = 0,
             )
             repository.addLocalGame(entity)

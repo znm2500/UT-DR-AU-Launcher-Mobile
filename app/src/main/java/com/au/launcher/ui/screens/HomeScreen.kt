@@ -94,14 +94,10 @@ fun HomeScreen(
             content = updateToShow!!.updateLog.get(language),
             confirmText = stringResource(R.string.ok),
             secondaryText = stringResource(R.string.download),
-            dismissText = "不再提示",
             onConfirm = { viewModel.dismissUpdate() },
             onSecondary = {
                 val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(Constants.UPDATE_PAGE_URL))
                 context.startActivity(intent)
-            },
-            onDismiss = {
-                viewModel.neverShowUpdateAgain(updateToShow!!.newestVersion)
             }
         )
     }
@@ -244,6 +240,28 @@ fun PixelAnnouncementDialogPreview() {
                 secondaryText = null,
                 onConfirm = {},
                 onSecondary = null
+            )
+        }
+    }
+}
+
+@Preview(showBackground = true, widthDp = 360, heightDp = 640)
+@Composable
+fun PixelUpdateDialogPreview() {
+    AULauncherTheme {
+        Box(
+            modifier = Modifier.fillMaxSize().background(Color.Gray),
+            contentAlignment = Alignment.Center
+        ) {
+            PixelDialogContent(
+                title = "UPDATE AVAILABLE 0.2.6",
+                content = "What's new:\n- Added game list auto-refresh\n- Fixed cover image loading issues\n- Improved UI responsiveness\n- Support multi-line game names",
+                confirmText = "OK",
+                secondaryText = "DOWNLOAD",
+                dismissText = null,
+                onConfirm = {},
+                onSecondary = {},
+                onDismiss = null
             )
         }
     }
