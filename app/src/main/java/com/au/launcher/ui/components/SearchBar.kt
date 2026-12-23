@@ -29,7 +29,9 @@ import com.au.launcher.ui.theme.*
 @Composable
 fun TopSearchBar(
     query: String,
+    viewMode: String = "GRID",
     onQueryChange: (String) -> Unit,
+    onViewModeToggle: () -> Unit = {},
     onSettingsClick: () -> Unit,
     onUploadClick: () -> Unit,
     onImportClick: () -> Unit
@@ -38,15 +40,20 @@ fun TopSearchBar(
     val menuInteractionSource = remember { MutableInteractionSource() }
     val isMenuPressed by menuInteractionSource.collectIsPressedAsState()
     val triggerColor = if (isMenuPressed || expanded) Highlight else White
+
+    val viewModeInteractionSource = remember { MutableInteractionSource() }
+    val isViewModePressed by viewModeInteractionSource.collectIsPressedAsState()
+    val viewModeColor = if (isViewModePressed) Highlight else White
+
     val focusManager = LocalFocusManager.current
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 16.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         // Search Box
         Box(
@@ -54,35 +61,108 @@ fun TopSearchBar(
                 .weight(1f)
                 .border(5.dp, White, RectangleShape)
                 .background(Black)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             contentAlignment = Alignment.CenterStart
         ) {
-            if (query.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.search_hint),
-                    color = DimText,
-                    fontSize = 15.sp,
-                    fontFamily = FzxsFontFamily
-                )
-            }
-            
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                textStyle = TextStyle(
-                    color = White,
-                    fontSize = 15.sp,
-                    fontFamily = FzxsFontFamily,
-                    fontWeight = FontWeight.Bold
-                ),
-                cursorBrush = SolidColor(Highlight),
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = {
-                    focusManager.clearFocus()
-                })
-            )
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.search_hint),
+                            color = DimText,
+                            fontSize = 14.sp,
+                            fontFamily = FzxsFontFamily
+                        )
+                    }
+                    
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = TextStyle(
+                            color = White,
+                            fontSize = 14.sp,
+                            fontFamily = FzxsFontFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        cursorBrush = SolidColor(Highlight),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = {
+                            focusManager.clearFocus()
+                        })
+                    )
+                }
+
+                if (query.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .padding(start = 6.dp)
+                            .clickable {
+                                com.au.launcher.utils.SoundHelper.playClick()
+                                onQueryChange("")
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "✕",
+                            color = Highlight,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FzxsFontFamily
+                        )
+                    }
+                }
+            }
+        }
+
+        // View Mode Toggle Button
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .border(5.dp, viewModeColor, RectangleShape)
+                .background(Black)
+                .clickable(
+                    interactionSource = viewModeInteractionSource,
+                    indication = null
+                ) { 
+                    com.au.launcher.utils.SoundHelper.playClick()
+                    onViewModeToggle() 
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            if (viewMode == "GRID") {
+                // Grid icon: 2x2 blocks
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Box(modifier = Modifier.size(5.dp).background(viewModeColor))
+                        Box(modifier = Modifier.size(5.dp).background(viewModeColor))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Box(modifier = Modifier.size(5.dp).background(viewModeColor))
+                        Box(modifier = Modifier.size(5.dp).background(viewModeColor))
+                    }
+                }
+            } else {
+                // List icon: 3 horizontal bars
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    repeat(3) {
+                        Box(modifier = Modifier.size(width = 15.dp, height = 3.dp).background(viewModeColor))
+                    }
+                }
+            }
         }
 
         // Menu Trigger

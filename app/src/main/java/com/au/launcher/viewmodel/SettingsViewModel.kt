@@ -40,6 +40,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val _backgroundDownload = MutableStateFlow(prefs.getBoolean("background_download", true))
     val backgroundDownload: StateFlow<Boolean> = _backgroundDownload
 
+    private val _viewMode = MutableStateFlow(prefs.getString("view_mode", "GRID") ?: "GRID")
+    val viewMode: StateFlow<String> = _viewMode
+
     init {
         // Apply saved language or detect
         viewModelScope.launch {
@@ -91,6 +94,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setBackgroundDownload(enabled: Boolean) {
         _backgroundDownload.value = enabled
         prefs.edit().putBoolean("background_download", enabled).apply()
+    }
+
+    fun setViewMode(mode: String) {
+        _viewMode.value = mode
+        prefs.edit().putString("view_mode", mode).apply()
     }
 
     fun setLanguage(lang: String, save: Boolean = true) {

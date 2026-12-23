@@ -64,4 +64,8 @@
     <string name="download_complete">下载完成</string>
     <string name="download_failed">下载失败</string>
     <string name="click_to_install">点击安装 %s</string>
+    <string name="view_mode_grid">网格</string>
+    <string name="view_mode_list">列表</string>
+    <string name="clear_search">清除</string>
+    <string name="back_to_top">▲ 顶部</string>
 </resources>

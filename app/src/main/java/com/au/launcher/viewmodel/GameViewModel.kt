@@ -55,7 +55,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private val _downloadStates = MutableStateFlow<Map<String, DownloadState>>(emptyMap())
     val downloadStates: StateFlow<Map<String, DownloadState>> = _downloadStates
 
-    private val PAGE_SIZE = 8
+    private val _categoryCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val categoryCounts: StateFlow<Map<String, Int>> = _categoryCounts
+
+    private val PAGE_SIZE = 30
 
     init {
         android.util.Log.d("GameViewModel", "GameViewModel initialized with version ${com.au.launcher.BuildConfig.VERSION_NAME}")
@@ -281,25 +284,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val query = _searchQuery.value.trim().lowercase()
         android.util.Log.d("GameViewModel", "Applying filters for category: $category, query: $query")
 
-        // 1. Category filter & sorting
-        var result = when (category) {
-            "INSTALLED" -> rawGames.filter { isInstalled(it.id) }
-            "HOT" -> {
-                val sorted = rawGames.sortedByDescending { it.hotScore }
-                // Log the top 5 games to verify sorting
-                android.util.Log.d("GameViewModel", "--- HOT Category Sorting Verification ---")
-                sorted.take(5).forEachIndexed { index, game ->
-                    android.util.Log.d("GameViewModel", "#${index + 1}: ${game.name.zh} (Score: ${game.hotScore}, ID: ${game.id})")
-                }
-                sorted
-            }
-            "NEW" -> rawGames.sortedByDescending { it.publishTime }
-            else -> rawGames
-        }
-
-        // 2. Search filter
-        if (query.isNotEmpty()) {
-            result = result.filter { game ->
+        // Search base filter
+        val searchFiltered = if (query.isEmpty()) {
+            rawGames
+        } else {
+            rawGames.filter { game ->
                 game.name.zh.lowercase().contains(query) ||
                 game.name.en.lowercase().contains(query) ||
                 game.author.zh.lowercase().contains(query) ||
@@ -308,8 +297,33 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Update category counts
+        _categoryCounts.value = mapOf(
+            "ALL" to searchFiltered.size,
+            "INSTALLED" to searchFiltered.count { isInstalled(it.id) },
+            "HOT" to searchFiltered.size,
+            "NEW" to searchFiltered.size
+        )
+
+        // Category filter & sorting
+        val result = when (category) {
+            "INSTALLED" -> searchFiltered.filter { isInstalled(it.id) }
+            "HOT" -> {
+                val sorted = searchFiltered.sortedByDescending { it.hotScore }
+                sorted
+            }
+            "NEW" -> searchFiltered.sortedByDescending { it.publishTime }
+            else -> searchFiltered
+        }
+
         filteredGames = result
-        _pagedGames.value = filteredGames.take(PAGE_SIZE)
+        val firstBatch = filteredGames.take(PAGE_SIZE)
+        _pagedGames.value = firstBatch
+        prefetchCovers(firstBatch)
+    }
+
+    private fun prefetchCovers(games: List<GameModel>) {
+        (getApplication<Application>() as? com.au.launcher.AULauncherApplication)?.prefetchGameCoilImages(games)
     }
 
     fun loadNextPage() {
@@ -317,10 +331,11 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             _isMoreLoading.value = true
-            delay(500)
+            delay(200)
             val currentSize = _pagedGames.value.size
             val nextBatch = filteredGames.drop(currentSize).take(PAGE_SIZE)
             _pagedGames.value = _pagedGames.value + nextBatch
+            prefetchCovers(nextBatch)
             _isMoreLoading.value = false
         }
     }

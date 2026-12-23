@@ -64,4 +64,8 @@
     <string name="download_complete">Download Complete</string>
     <string name="download_failed">Download Failed</string>
     <string name="click_to_install">Click to install %s</string>
+    <string name="view_mode_grid">GRID</string>
+    <string name="view_mode_list">LIST</string>
+    <string name="clear_search">CLEAR</string>
+    <string name="back_to_top">▲ TOP</string>
 </resources>
