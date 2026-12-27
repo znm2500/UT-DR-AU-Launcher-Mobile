@@ -6,8 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -16,13 +14,21 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.au.launcher.ui.components.CoverSpec
+import com.au.launcher.ui.components.PrefetchCovers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -32,13 +38,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.AsyncImage
 import com.au.launcher.R
 import com.au.launcher.api.GameModel
 import com.au.launcher.api.LocalizedString
 import com.au.launcher.ui.components.GameCard
-import com.au.launcher.ui.components.GameListItem
-import com.au.launcher.ui.components.GameStatus
 import com.au.launcher.ui.components.TopSearchBar
 import com.au.launcher.ui.theme.*
 import com.au.launcher.utils.Constants
@@ -55,32 +58,17 @@ fun HomeScreen(
     onNavigateToUpload: () -> Unit,
     onNavigateToImport: () -> Unit
 ) {
-    val games by viewModel.pagedGames.collectAsState()
-    val isLoading by viewModel.isLoading.collectAsState()
-    val isMoreLoading by viewModel.isMoreLoading.collectAsState()
-    val currentCategory by viewModel.currentCategory.collectAsState()
-    val searchQuery by viewModel.searchQuery.collectAsState()
-    val downloadStates by viewModel.downloadStates.collectAsState()
-    val categoryCounts by viewModel.categoryCounts.collectAsState()
-    val viewMode by settingsViewModel.viewMode.collectAsState()
-    val installedUpdate by viewModel.installedPackagesUpdate.collectAsState()
-    val announcementToShow by viewModel.announcementToShow.collectAsState()
-    val updateToShow by viewModel.updateToShow.collectAsState()
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refreshIfStale() }
+    val result by viewModel.results.collectAsStateWithLifecycle()
+    val currentCategory by viewModel.currentCategory.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val viewMode by settingsViewModel.viewMode.collectAsStateWithLifecycle()
+    val announcementToShow by viewModel.announcementToShow.collectAsStateWithLifecycle()
+    val updateToShow by viewModel.updateToShow.collectAsStateWithLifecycle()
     var gameIdToRemove by remember { mutableStateOf<String?>(null) }
-    val hasMore = viewModel.hasMore()
-    val isRegionDetected by settingsViewModel.isRegionDetected.collectAsState()
-    
-    LaunchedEffect(isRegionDetected) {
-        if (isRegionDetected) {
-            viewModel.refreshGames()
-        }
-    }
-    
-    val language by settingsViewModel.language.collectAsState()
-    val bgImageUri by settingsViewModel.bgImageUri.collectAsState()
-    val bgBlur by settingsViewModel.bgBlur.collectAsState()
-    val bgOpacity by settingsViewModel.bgOpacity.collectAsState()
-    val maskColorInt by settingsViewModel.maskColor.collectAsState()
+    val detected by settingsViewModel.isRegionDetected.collectAsStateWithLifecycle()
+    val china = remember(detected) { Constants.isChinaRegion }
+    val language by settingsViewModel.language.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     if (announcementToShow != null) {
@@ -125,33 +113,23 @@ fun HomeScreen(
     }
 
     HomeScreenContent(
-        games = games,
-        isLoading = isLoading,
-        isMoreLoading = isMoreLoading,
-        hasMore = hasMore,
+        games = result.games,
+        isLoading = result.loading,
         currentCategory = currentCategory,
         searchQuery = searchQuery,
-        categoryCounts = categoryCounts,
+        installedCount = result.installedCount,
         viewMode = viewMode,
         language = language,
-        bgImageUri = bgImageUri,
-        bgBlur = bgBlur,
-        bgOpacity = bgOpacity,
-        maskColor = Color(maskColorInt),
-        downloadStates = downloadStates,
+        china = china,
+        downloadState = viewModel::downloadState,
         onSearchQueryChange = { viewModel.setSearchQuery(it) },
         onCategorySelect = { viewModel.setCategory(it) },
         onViewModeToggle = {
             val nextMode = if (viewMode == "GRID") "LIST" else "GRID"
             settingsViewModel.setViewMode(nextMode)
         },
-        onLoadMore = { viewModel.loadNextPage() },
-        isInstalled = { id -> 
-            @Suppress("UNUSED_VARIABLE")
-            val trigger = installedUpdate
-            viewModel.isInstalled(id) 
-        },
-        onGameAction = { game -> viewModel.handleGameAction(game.id, game) },
+        isInstalled = { it in result.installedIds },
+        onGameAction = viewModel::handleGameAction,
         onRemoveLocal = { id -> gameIdToRemove = id },
         onSettingsClick = onNavigateToSettings,
         onUploadClick = onNavigateToUpload,
@@ -312,22 +290,16 @@ fun PixelDialogButton(text: String, onClick: () -> Unit) {
 fun HomeScreenContent(
     games: List<GameModel>,
     isLoading: Boolean,
-    isMoreLoading: Boolean,
-    hasMore: Boolean,
     currentCategory: String,
     searchQuery: String,
-    categoryCounts: Map<String, Int> = emptyMap(),
-    viewMode: String = "GRID",
+    installedCount: Int,
+    viewMode: String,
     language: String,
-    bgImageUri: String?,
-    bgBlur: Float,
-    bgOpacity: Float,
-    maskColor: Color,
-    downloadStates: Map<String, DownloadState>,
+    china: Boolean = false,
+    downloadState: (String) -> StateFlow<DownloadState?>,
     onSearchQueryChange: (String) -> Unit,
     onCategorySelect: (String) -> Unit,
     onViewModeToggle: () -> Unit = {},
-    onLoadMore: () -> Unit,
     isInstalled: (String) -> Boolean,
     onGameAction: (GameModel) -> Unit,
     onRemoveLocal: (String) -> Unit,
@@ -342,57 +314,31 @@ fun HomeScreenContent(
         "NEW" to stringResource(R.string.tab_new)
     )
     
-    val configuration = LocalConfiguration.current
-    val screenWidth = configuration.screenWidthDp
-    val columns = if (viewMode == "GRID") {
-        when {
-            screenWidth >= 1200 -> 3
-            screenWidth >= 900 -> 2
-            else -> 1
-        }
-    } else {
-        1
-    }
-    
     val listState = rememberLazyGridState()
     val coroutineScope = rememberCoroutineScope()
     val showScrollToTop by remember {
         derivedStateOf { listState.firstVisibleItemIndex > 2 }
     }
 
-    val shouldLoadMore = remember(games.size, hasMore, isMoreLoading, isLoading) {
-        derivedStateOf {
-            val lastVisibleItemIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisibleItemIndex >= games.size - 8 && hasMore && !isMoreLoading && !isLoading
+    var lastCategory by rememberSaveable { mutableStateOf(currentCategory) }
+    var lastQuery by rememberSaveable { mutableStateOf(searchQuery) }
+    LaunchedEffect(currentCategory, searchQuery) {
+        if (currentCategory != lastCategory || searchQuery != lastQuery) {
+            lastCategory = currentCategory
+            lastQuery = searchQuery
+            listState.scrollToItem(0)
         }
     }
-
-    LaunchedEffect(shouldLoadMore.value) {
-        if (shouldLoadMore.value) {
-            onLoadMore()
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val compact = viewMode != "GRID"
+        val columns = if (compact) 1 else ((maxWidth - 14.dp) / 280.dp).toInt().coerceAtLeast(1)
+        val width = if (compact) 64.dp else (maxWidth - 24.dp - 10.dp * (columns - 1)) / columns
+        val density = LocalDensity.current
+        val spec = remember(width, density, compact, china) {
+            val px = with(density) { width.roundToPx().coerceAtLeast(1) }
+            CoverSpec(px, if (compact) px else (px * 9 / 16).coerceAtLeast(1), china)
         }
-    }
-
-    Box(modifier = Modifier.fillMaxSize().background(Black)) {
-        // Background Image Layer
-        if (bgImageUri != null) {
-            AsyncImage(
-                model = bgImageUri,
-                contentDescription = null,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(bgBlur.dp),
-                contentScale = ContentScale.Crop
-            )
-            
-            // Mask/Overlay Layer
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(maskColor.copy(alpha = 1f - bgOpacity))
-            )
-        }
-
+        PrefetchCovers(listState, games, spec)
         Scaffold(
             topBar = {
                 TopSearchBar(
@@ -413,38 +359,34 @@ fun HomeScreenContent(
                     .fillMaxSize()
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Category Tabs with Counts
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(bottom = 8.dp)
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(tabs) { (id, label) ->
-                            val isActive = currentCategory == id
-                            val interactionSource = remember { MutableInteractionSource() }
-                            val isPressed by interactionSource.collectIsPressedAsState()
-                            val tabContentColor = if (isActive || isPressed) Highlight else White
-                            
+                        tabs.forEach { (id, label) ->
+                            val selected = currentCategory == id
+                            val interactions = remember { MutableInteractionSource() }
+                            val pressed by interactions.collectIsPressedAsState()
+                            val tabColor = if (selected || pressed) Highlight else White
+                            val title = if (id == "INSTALLED") "$label $installedCount" else label
                             Box(
-                                modifier = Modifier
-                                    .border(4.dp, tabContentColor, RectangleShape)
+                                Modifier.weight(if (id == "INSTALLED") 2f else 1f)
+                                    .heightIn(min = 48.dp)
+                                    .border(4.dp, tabColor, RectangleShape)
                                     .background(Black.copy(alpha = 0.85f))
-                                    .clickable(
-                                        interactionSource = interactionSource,
-                                        indication = null
-                                    ) { 
+                                    .selectable(
+                                        selected = selected, role = Role.Tab,
+                                        interactionSource = interactions, indication = null
+                                    ) {
                                         com.au.launcher.utils.SoundHelper.playSwitch()
-                                        onCategorySelect(id) 
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        onCategorySelect(id)
+                                    },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = label,
-                                    color = tabContentColor,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FzxsFontFamily
-                                )
+                                Text(title, color = tabColor, fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp, lineHeight = 17.sp, fontFamily = FzxsFontFamily,
+                                    textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp))
                             }
                         }
                     }
@@ -455,6 +397,7 @@ fun HomeScreenContent(
                         state = listState,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
                         modifier = Modifier.weight(1f),
                     ) {
                         if (isLoading && games.isEmpty()) {
@@ -496,84 +439,12 @@ fun HomeScreenContent(
                         }
 
                         items(games, key = { it.id }) { game ->
-                            val installed = isInstalled(game.id)
-                            val downloadState = downloadStates[game.id]
-                            val isDownloading = downloadState?.isDownloading == true
-                            val isPaused = downloadState?.isPaused == true
-                            
-                            val cardStatus = when {
-                                installed -> GameStatus.INSTALLED
-                                isDownloading || isPaused -> GameStatus.DOWNLOADING
-                                else -> GameStatus.DOWNLOADABLE
-                            }
-                            
-                            if (viewMode == "GRID") {
-                                GameCard(
-                                    id = game.id,
-                                    name = game.name.get(language),
-                                    author = game.author.get(language),
-                                    engine = game.engine,
-                                    status = cardStatus,
-                                    coverUrl = game.localCoverUri,
-                                    downloadState = downloadState,
-                                    isLocal = game.isLocal,
-                                    onActionClick = {
-                                        onGameAction(game)
-                                    },
-                                    onRemoveClick = {
-                                        onRemoveLocal(game.id)
-                                    }
-                                )
-                            } else {
-                                GameListItem(
-                                    id = game.id,
-                                    name = game.name.get(language),
-                                    author = game.author.get(language),
-                                    engine = game.engine,
-                                    status = cardStatus,
-                                    coverUrl = game.localCoverUri,
-                                    downloadState = downloadState,
-                                    isLocal = game.isLocal,
-                                    onActionClick = {
-                                        onGameAction(game)
-                                    },
-                                    onRemoveClick = {
-                                        onRemoveLocal(game.id)
-                                    }
-                                )
-                            }
-                        }
-
-                        if (isMoreLoading) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 24.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.loading),
-                                        color = Highlight,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = FzxsFontFamily
-                                    )
-                                }
-                            }
-                        } else if (hasMore) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                Text(
-                                    text = stringResource(R.string.scroll_to_load_more),
-                                    color = DimText,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 24.dp),
-                                    fontSize = 13.sp,
-                                    textAlign = TextAlign.Center,
-                                    fontFamily = FzxsFontFamily
-                                )
-                            }
+                            val download = remember(game.id, downloadState) { downloadState(game.id) }
+                            GameCard(
+                                game = game, language = language, compact = compact, spec = spec,
+                                installed = isInstalled(game.id), download = download,
+                                onAction = onGameAction, onRemove = onRemoveLocal
+                            )
                         }
 
                         item(span = { GridItemSpan(maxLineSpan) }) {
@@ -639,22 +510,15 @@ fun HomeScreenGridViewPreview() {
         HomeScreenContent(
             games = mockGames.take(8),
             isLoading = false,
-            isMoreLoading = false,
-            hasMore = true,
             currentCategory = "ALL",
             searchQuery = "",
-            categoryCounts = mapOf("ALL" to 16, "INSTALLED" to 2, "HOT" to 16, "NEW" to 16),
+            installedCount = 2,
             viewMode = "GRID",
             language = "zh",
-            bgImageUri = null,
-            bgBlur = 0f,
-            bgOpacity = 0.5f,
-            maskColor = Color.Black,
-            downloadStates = emptyMap(),
+            downloadState = { MutableStateFlow(null) },
             onSearchQueryChange = {},
             onCategorySelect = {},
             onViewModeToggle = {},
-            onLoadMore = {},
             isInstalled = { id -> id == "game_1" || id == "game_3" },
             onGameAction = {},
             onRemoveLocal = {},
@@ -684,22 +548,15 @@ fun HomeScreenListViewPreview() {
         HomeScreenContent(
             games = mockGames.take(8),
             isLoading = false,
-            isMoreLoading = false,
-            hasMore = true,
             currentCategory = "ALL",
             searchQuery = "",
-            categoryCounts = mapOf("ALL" to 16, "INSTALLED" to 2, "HOT" to 16, "NEW" to 16),
+            installedCount = 2,
             viewMode = "LIST",
             language = "zh",
-            bgImageUri = null,
-            bgBlur = 0f,
-            bgOpacity = 0.5f,
-            maskColor = Color.Black,
-            downloadStates = emptyMap(),
+            downloadState = { MutableStateFlow(null) },
             onSearchQueryChange = {},
             onCategorySelect = {},
             onViewModeToggle = {},
-            onLoadMore = {},
             isInstalled = { id -> id == "game_1" || id == "game_3" },
             onGameAction = {},
             onRemoveLocal = {},

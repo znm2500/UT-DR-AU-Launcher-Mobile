@@ -10,7 +10,6 @@
     <string name="tab_new">NEW</string>
     <string name="loading">LOADING...</string>
     <string name="no_games_found">NO GAMES FOUND</string>
-    <string name="scroll_to_load_more">▼ SCROLL TO LOAD MORE</string>
     <string name="settings_title">SETTINGS</string>
     <string name="settings_background">BACKGROUND IMAGE</string>
     <string name="settings_language">APP LANGUAGE</string>
@@ -68,4 +67,6 @@
     <string name="view_mode_list">LIST</string>
     <string name="clear_search">CLEAR</string>
     <string name="back_to_top">▲ TOP</string>
+    <string name="retry_download">RETRY</string>
+    <string name="more_actions">More actions</string>
 </resources>

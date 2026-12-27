@@ -6,7 +6,6 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.au.launcher.api.RetrofitClient
 import com.au.launcher.utils.Constants
 import com.au.launcher.utils.NetworkUtils
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,24 +43,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val viewMode: StateFlow<String> = _viewMode
 
     init {
-        // Apply saved language or detect
+        val previous = prefs.getBoolean("last_cn", false)
+        Constants.isChinaRegion = previous
+        if (prefs.contains("language")) applyLocale(_language.value)
         viewModelScope.launch {
-            val hasSavedLang = prefs.contains("language")
-            
-            // Initialize IP Region Helper
-            com.au.launcher.utils.IpRegionHelper.init(getApplication())
-            
-            // Detect region
-            val isCN = NetworkUtils.isNetworkInChina()
+            val isCN = NetworkUtils.isNetworkInChina(application, prefs.getBoolean("last_cn", true))
             Constants.isChinaRegion = isCN
-            RetrofitClient.refreshApi()
-            
-            if (!hasSavedLang) {
-                val detectedLang = if (isCN) "zh" else "en"
-                setLanguage(detectedLang, save = false)
-            } else {
-                applyLocale(_language.value)
-            }
+            prefs.edit().putBoolean("last_cn", isCN).apply()
+            if (!prefs.contains("language")) setLanguage(if (isCN) "zh" else "en", save = false)
             _isRegionDetected.value = true
         }
     }

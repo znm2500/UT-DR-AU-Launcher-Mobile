@@ -1,6 +1,8 @@
 package com.au.launcher
 
 import com.au.launcher.api.GameModel
+import com.au.launcher.api.cacheIsFresh
+import com.au.launcher.viewmodel.GameCatalog
 import com.au.launcher.api.LocalizedString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,60 +29,49 @@ class GameViewModelTest {
         assertEquals("English Only", lsOnlyEn.get("zh"))
     }
 
-    @Test
-    fun testGameSearchFiltering() {
-        val games = listOf(
-            GameModel("g1", LocalizedString("Super Mario", "超级马里奥"), LocalizedString("Nintendo", "任天堂"), "Unity", 100, "1.0", "2023-01-01"),
-            GameModel("g2", LocalizedString("Zelda", "塞尔达"), LocalizedString("Nintendo", "任天堂"), "Unreal", 200, "1.1", "2023-02-01"),
-            GameModel("g3", LocalizedString("Pokemon", "宝可梦"), LocalizedString("GameFreak", "GameFreak"), "Godot", 150, "1.2", "2023-03-01")
-        )
-
-        val query = "马里奥"
-        val filtered = games.filter { game ->
-            game.name.zh.lowercase().contains(query) ||
-            game.name.en.lowercase().contains(query) ||
-            game.author.zh.lowercase().contains(query) ||
-            game.author.en.lowercase().contains(query) ||
-            game.engine.lowercase().contains(query)
-        }
-
-        assertEquals(1, filtered.size)
-        assertEquals("g1", filtered[0].id)
+    private val games = (1..80).map { index ->
+        GameModel("game_$index", LocalizedString("Game $index", "雪夜 $index"),
+            LocalizedString("Author $index", "作者 $index"), "Godot", index, "1.0",
+            index.toString().padStart(2, '0'), packageName = if (index == 2) "special.pkg" else null)
     }
 
-    @Test
-    fun testCategoryCounting() {
-        val games = listOf(
-            GameModel("g1", LocalizedString("G1", "G1"), LocalizedString("A", "A"), "Engine", 100, "1.0", "2023-01-01"),
-            GameModel("g2", LocalizedString("G2", "G2"), LocalizedString("A", "A"), "Engine", 200, "1.1", "2023-02-01"),
-            GameModel("g3", LocalizedString("G3", "G3"), LocalizedString("B", "B"), "Engine", 150, "1.2", "2023-03-01")
-        )
-
-        val installedSet = setOf("g1")
-        val categoryCounts = mapOf(
-            "ALL" to games.size,
-            "INSTALLED" to games.count { it.id in installedSet },
-            "HOT" to games.size,
-            "NEW" to games.size
-        )
-
-        assertEquals(3, categoryCounts["ALL"])
-        assertEquals(1, categoryCounts["INSTALLED"])
-        assertEquals(3, categoryCounts["HOT"])
-        assertEquals(3, categoryCounts["NEW"])
+    @Test fun searchMatchesBothLanguagesAuthorsAndEngine() {
+        val catalog = GameCatalog(games, emptySet(), false)
+        for (query in listOf("雪夜 47", "  game 47  ", "AUTHOR 47", "作者 47")) {
+            assertEquals(listOf(games[46]), catalog.filter(query, "ALL").games)
+        }
+        assertEquals(games, catalog.filter("GODOT", "ALL").games)
     }
 
-    @Test
-    fun testPaginationBatchSize() {
-        val pageSize = 30
-        val games = (1..50).map { i ->
-            GameModel("g_$i", LocalizedString("Game $i", "游戏 $i"), LocalizedString("Author", "作者"), "Engine", 10, "1.0", "2023-01-01")
-        }
+    @Test fun installFilterUsesExplicitPackageAndDerivedId() {
+        val catalog = GameCatalog(games, setOf("game.1", "special.pkg", "game.80"), false)
+        assertEquals(3, catalog.filter("", "ALL").installedCount)
+        assertEquals(listOf(games[1]), catalog.filter("2", "INSTALLED").games)
+        assertEquals(1, catalog.filter("2", "HOT").installedCount)
+        assertEquals(0, GameCatalog(games, setOf("game.2"), false).filter("", "ALL").installedCount)
+    }
 
-        val firstBatch = games.take(pageSize)
-        assertEquals(30, firstBatch.size)
+    @Test fun uninstalledLocalGamesAreHidden() {
+        val local = games.first().copy(id = "local_1", packageName = "local.pkg", isLocal = true)
+        assertTrue(GameCatalog(listOf(local), emptySet(), false).filter("", "ALL").games.isEmpty())
+        val result = GameCatalog(listOf(local), setOf("local.pkg"), true).filter("", "INSTALLED")
+        assertEquals(listOf(local), result.games)
+        assertFalse(result.loading)
+    }
 
-        val secondBatch = games.drop(firstBatch.size).take(pageSize)
-        assertEquals(20, secondBatch.size)
+    @Test fun lazyGridReceivesTheWholeSortedCatalog() {
+        val catalog = GameCatalog(games, emptySet(), false)
+        assertEquals(games, catalog.filter("", "ALL").games)
+        assertEquals(games.reversed(), catalog.filter("", "NEW").games)
+        assertEquals(games.reversed(), catalog.filter("", "HOT").games)
+    }
+
+    @Test fun cacheRequiresSameSourceAndAgeUnderThirtyMinutes() {
+        assertTrue(cacheIsFresh(0, true, true))
+        assertTrue(cacheIsFresh(1799999, false, false))
+        assertFalse(cacheIsFresh(1800000, false, false))
+        assertFalse(cacheIsFresh(-1, false, false))
+        assertFalse(cacheIsFresh(100, false, true))
+        assertFalse(cacheIsFresh(100, null, true))
     }
 }

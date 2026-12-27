@@ -11,60 +11,111 @@ import com.au.launcher.api.ConfigResponse
 import com.au.launcher.api.GameModel
 import com.au.launcher.api.GameRepository
 import com.au.launcher.api.LocalizedString
-import com.au.launcher.utils.DownloadManager
-import com.au.launcher.utils.DownloadState
 import com.au.launcher.utils.PackageUtils
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
+@OptIn(FlowPreview::class)
 class GameViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = GameRepository(application)
-    private var rawGames: List<GameModel> = emptyList()
-    private var filteredGames: List<GameModel> = emptyList()
     private val downloadManager = com.au.launcher.utils.DownloadManager.getInstance(application)
     private val prefs = application.getSharedPreferences("dialog_prefs", Context.MODE_PRIVATE)
+    private val region = CompletableDeferred<Boolean>()
+    private val refreshLock = Mutex()
+    private val remote = MutableStateFlow<ConfigResponse?>(null)
+    private val loading = MutableStateFlow(true)
+    private val packages = MutableStateFlow<Set<String>?>(null)
+    private val _currentCategory = MutableStateFlow("ALL")
+    val currentCategory = _currentCategory.asStateFlow()
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery = _searchQuery.asStateFlow()
+    private val catalog = combine(remote, repository.localGames, packages.filterNotNull(), loading) {
+        config, local, installed, pending ->
+        GameCatalog(local + config?.games.orEmpty(), installed, pending)
+    }
+    internal val results = combine(
+        catalog, searchQuery.debounce { if (it.isBlank()) 0L else 150L }, currentCategory
+    ) { games, query, category -> games.filter(query, category) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), CatalogResult())
 
-    private val _pagedGames = MutableStateFlow<List<GameModel>>(emptyList())
-    val pagedGames: StateFlow<List<GameModel>> = _pagedGames
-
-    // New state for dialogs
     private val _announcementToShow = MutableStateFlow<LocalizedString?>(null)
     val announcementToShow: StateFlow<LocalizedString?> = _announcementToShow
 
     private val _updateToShow = MutableStateFlow<ConfigResponse?>(null)
     val updateToShow: StateFlow<ConfigResponse?> = _updateToShow
 
-    // Add a flow to track installed packages changes
-    private val _installedPackagesUpdate = MutableStateFlow(System.currentTimeMillis())
-    val installedPackagesUpdate: StateFlow<Long> = _installedPackagesUpdate
-
-    private val _isLoading = MutableStateFlow(false)
-    val isLoading: StateFlow<Boolean> = _isLoading
-
-    private val _isMoreLoading = MutableStateFlow(false)
-    val isMoreLoading: StateFlow<Boolean> = _isMoreLoading
-
-    private val _currentCategory = MutableStateFlow("ALL")
-    val currentCategory: StateFlow<String> = _currentCategory
-
-    private val _searchQuery = MutableStateFlow("")
-    val searchQuery: StateFlow<String> = _searchQuery
-
-    private val _downloadStates = MutableStateFlow<Map<String, DownloadState>>(emptyMap())
-    val downloadStates: StateFlow<Map<String, DownloadState>> = _downloadStates
-
-    private val _categoryCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
-    val categoryCounts: StateFlow<Map<String, Int>> = _categoryCounts
-
-    private val PAGE_SIZE = 30
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val name = intent.data?.schemeSpecificPart ?: return
+            val replacing = intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
+            val removed = intent.action == Intent.ACTION_PACKAGE_REMOVED
+            if (removed && replacing) return
+            viewModelScope.launch {
+                packages.filterNotNull().first()
+                packages.update { installed -> if (removed) installed.orEmpty() - name else installed.orEmpty() + name }
+                if (intent.action != Intent.ACTION_PACKAGE_ADDED) return@launch
+                withContext(Dispatchers.IO) { cleanupInstall(context, name) }
+                if (!replacing && remote.value?.games?.any { it.launchPackage == name } == true && region.await()) {
+                    withContext(Dispatchers.IO) { repository.incrementHotScore(name) }
+                    refresh(force = true)
+                }
+            }
+        }
+    }
 
     init {
-        android.util.Log.d("GameViewModel", "GameViewModel initialized with version ${com.au.launcher.BuildConfig.VERSION_NAME}")
-        refreshGames()
-        observeDownloadStates()
-        observePackageChanges()
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
+        }
+        androidx.core.content.ContextCompat.registerReceiver(application, receiver, filter,
+            androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
+        viewModelScope.launch {
+            packages.value = withContext(Dispatchers.IO) { PackageUtils.installedPackages(application) }
+        }
+        viewModelScope.launch {
+            remote.value = repository.cachedConfig()
+            remote.value?.let(::checkForDialogs)
+            refresh(force = false)
+            loading.value = false
+        }
+    }
+
+    fun regionReady(china: Boolean) {
+        region.complete(china)
+    }
+
+    fun refreshIfStale() {
+        if (loading.value || refreshLock.isLocked) return
+        viewModelScope.launch { refresh(force = false) }
+    }
+
+    private suspend fun refresh(force: Boolean) {
+        refreshLock.withLock {
+            repository.refreshConfig(region.await(), remote.value != null, force)?.let {
+                remote.value = it
+                checkForDialogs(it)
+            }
+        }
+    }
+
+    override fun onCleared() {
+        getApplication<Application>().unregisterReceiver(receiver)
+        super.onCleared()
+    }
+
+    private fun cleanupInstall(context: Context, name: String) {
+        val settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        if (!settings.getBoolean("delete_after_install", true)) return
+        val cleanup = context.getSharedPreferences("install_cleanup", Context.MODE_PRIVATE)
+        val path = cleanup.getString(name, null) ?: return
+        java.io.File(path).delete()
+        cleanup.edit().remove(name).apply()
     }
 
     private fun isNewerVersion(newVersion: String, currentVersion: String): Boolean {
@@ -125,107 +176,24 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         _updateToShow.value = null
     }
 
-    private fun observePackageChanges() {
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_PACKAGE_ADDED)
-            addAction(Intent.ACTION_PACKAGE_REMOVED)
-            addAction(Intent.ACTION_PACKAGE_REPLACED)
-            addDataScheme("package")
+    fun downloadState(id: String) = downloadManager.observe(id)
+
+    fun handleGameAction(game: GameModel) {
+        val id = game.id
+        if (game.launchPackage in packages.value.orEmpty()) {
+            PackageUtils.launchApp(getApplication(), game.launchPackage)
+            return
         }
-
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                val action = intent?.action
-                val packageName = intent?.data?.schemeSpecificPart
-
-                if (action == Intent.ACTION_PACKAGE_ADDED && packageName != null) {
-                    val isReplacing = intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
-                    if (!isReplacing) {
-                        viewModelScope.launch {
-                            repository.incrementHotScore(packageName)
-                            // Force refresh from network after incrementing
-                            refreshGames(force = true)
-                        }
-                    }
-                    
-                    // Cleanup APK if enabled
-                    val settingsPrefs = getApplication<Application>().getSharedPreferences("settings", Context.MODE_PRIVATE)
-                    val deleteAfterInstall = settingsPrefs.getBoolean("delete_after_install", true)
-                    if (deleteAfterInstall) {
-                        val cleanupPrefs = getApplication<Application>().getSharedPreferences("install_cleanup", Context.MODE_PRIVATE)
-                        val apkPath = cleanupPrefs.getString(packageName, null)
-                        if (apkPath != null) {
-                            val file = java.io.File(apkPath)
-                            if (file.exists()) {
-                                val deleted = file.delete()
-                                android.util.Log.d("GameViewModel", "Deleted APK after install: $apkPath, success: $deleted")
-                            }
-                            cleanupPrefs.edit().remove(packageName).apply()
-                        }
-                    }
-                }
-
-                viewModelScope.launch {
-                    _installedPackagesUpdate.value = System.currentTimeMillis()
-                }
-            }
+        if (downloadManager.getDownloadState(id)?.isDownloading == true) {
+            downloadManager.pauseDownload(id)
+            return
         }
-
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            getApplication<Application>().registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+        val settings = getApplication<Application>().getSharedPreferences("settings", Context.MODE_PRIVATE)
+        val url = "${com.au.launcher.utils.Constants.DOWNLOAD_URL}v${game.version}/$id.apk"
+        if (settings.getBoolean("background_download", true)) {
+            startDownloadService(id, url, "$id.apk")
         } else {
-            @Suppress("UnspecifiedRegisterReceiverFlag")
-            getApplication<Application>().registerReceiver(receiver, filter)
-        }
-    }
-
-    private fun observeDownloadStates() {
-        viewModelScope.launch {
-            downloadManager.downloadStates.collect { states ->
-                _downloadStates.value = states
-            }
-        }
-    }
-
-    fun handleGameAction(gameId: String, game: GameModel) {
-        android.util.Log.d("GameViewModel", "handleGameAction called for: $gameId, installed: ${isInstalled(gameId)}")
-        if (isInstalled(gameId)) {
-            launchApp(gameId, game.packageName)
-        } else {
-            toggleDownload(gameId, game)
-        }
-    }
-
-    private fun toggleDownload(gameId: String, game: GameModel) {
-        val currentState = downloadManager.getDownloadState(gameId)
-        android.util.Log.d("GameViewModel", "toggleDownload: $gameId, currentState: $currentState")
-        
-        val settingsPrefs = getApplication<Application>().getSharedPreferences("settings", Context.MODE_PRIVATE)
-        val backgroundDownload = settingsPrefs.getBoolean("background_download", true)
-
-        when {
-            currentState?.isDownloading == true -> {
-                android.util.Log.d("GameViewModel", "Pausing download for: $gameId")
-                downloadManager.pauseDownload(gameId)
-            }
-            currentState?.isPaused == true -> {
-                val downloadUrl = "${com.au.launcher.utils.Constants.DOWNLOAD_URL}v${game.version}/${gameId}.apk"
-                android.util.Log.d("GameViewModel", "Resuming download: $downloadUrl")
-                if (backgroundDownload) {
-                    startDownloadService(gameId, downloadUrl, "$gameId.apk")
-                } else {
-                    downloadManager.startDownload(gameId, downloadUrl, "$gameId.apk")
-                }
-            }
-            else -> {
-                val downloadUrl = "${com.au.launcher.utils.Constants.DOWNLOAD_URL}v${game.version}/${gameId}.apk"
-                android.util.Log.d("GameViewModel", "Starting new download: $downloadUrl")
-                if (backgroundDownload) {
-                    startDownloadService(gameId, downloadUrl, "$gameId.apk")
-                } else {
-                    downloadManager.startDownload(gameId, downloadUrl, "$gameId.apk")
-                }
-            }
+            downloadManager.startDownload(id, url, "$id.apk")
         }
     }
 
@@ -243,117 +211,17 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun launchApp(gameId: String, packageName: String?) {
-        val pkg = packageName ?: PackageUtils.getPackageNameFromId(gameId)
-        PackageUtils.launchApp(getApplication(), pkg)
-    }
-
-    fun refreshGames(force: Boolean = false) {
-        viewModelScope.launch {
-            _isLoading.value = true
-            
-            // Use Flow for "Cache First, then Network" strategy
-            repository.getGamesFlow(force).collect { games ->
-                android.util.Log.d("GameViewModel", "Fetched ${games.size} games from repository")
-                val config = repository.getCachedConfig()
-                android.util.Log.d("GameViewModel", "Cached Config: $config")
-                
-                rawGames = games
-                applyFilters()
-                // Initial check for dialogs when first data arrives
-                if (config != null) checkForDialogs(config)
-
-                _isLoading.value = false
-            }
-        }
-    }
-
     fun setCategory(category: String) {
-        if (_currentCategory.value == category) return
         _currentCategory.value = category
-        applyFilters()
     }
 
     fun setSearchQuery(query: String) {
         _searchQuery.value = query
-        applyFilters()
-    }
-
-    private fun applyFilters() {
-        val category = _currentCategory.value
-        val query = _searchQuery.value.trim().lowercase()
-        android.util.Log.d("GameViewModel", "Applying filters for category: $category, query: $query")
-
-        // Search base filter
-        val searchFiltered = if (query.isEmpty()) {
-            rawGames
-        } else {
-            rawGames.filter { game ->
-                game.name.zh.lowercase().contains(query) ||
-                game.name.en.lowercase().contains(query) ||
-                game.author.zh.lowercase().contains(query) ||
-                game.author.en.lowercase().contains(query) ||
-                game.engine.lowercase().contains(query)
-            }
-        }
-
-        // Update category counts
-        _categoryCounts.value = mapOf(
-            "ALL" to searchFiltered.size,
-            "INSTALLED" to searchFiltered.count { isInstalled(it.id) },
-            "HOT" to searchFiltered.size,
-            "NEW" to searchFiltered.size
-        )
-
-        // Category filter & sorting
-        val result = when (category) {
-            "INSTALLED" -> searchFiltered.filter { isInstalled(it.id) }
-            "HOT" -> {
-                val sorted = searchFiltered.sortedByDescending { it.hotScore }
-                sorted
-            }
-            "NEW" -> searchFiltered.sortedByDescending { it.publishTime }
-            else -> searchFiltered
-        }
-
-        filteredGames = result
-        val firstBatch = filteredGames.take(PAGE_SIZE)
-        _pagedGames.value = firstBatch
-        prefetchCovers(firstBatch)
-    }
-
-    private fun prefetchCovers(games: List<GameModel>) {
-        (getApplication<Application>() as? com.au.launcher.AULauncherApplication)?.prefetchGameCoilImages(games)
-    }
-
-    fun loadNextPage() {
-        if (_isMoreLoading.value || _pagedGames.value.size >= filteredGames.size) return
-
-        viewModelScope.launch {
-            _isMoreLoading.value = true
-            delay(200)
-            val currentSize = _pagedGames.value.size
-            val nextBatch = filteredGames.drop(currentSize).take(PAGE_SIZE)
-            _pagedGames.value = _pagedGames.value + nextBatch
-            prefetchCovers(nextBatch)
-            _isMoreLoading.value = false
-        }
-    }
-
-    fun isInstalled(id: String): Boolean {
-        if (id.startsWith("local_")) return true
-        val packageName = PackageUtils.getPackageNameFromId(id)
-        return PackageUtils.isPackageInstalled(getApplication(), packageName)
-    }
-
-    fun hasMore(): Boolean {
-        return _pagedGames.value.size < filteredGames.size
     }
 
     fun removeLocalGame(id: String) {
         viewModelScope.launch {
             repository.removeLocalGameById(id)
-            refreshGames()
         }
     }
 }

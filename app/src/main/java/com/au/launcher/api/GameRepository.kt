@@ -5,54 +5,47 @@ import com.au.launcher.db.GameDatabase
 import com.au.launcher.db.GameEntity
 import com.au.launcher.utils.Constants
 import com.au.launcher.utils.PackageUtils
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+
+internal fun cacheIsFresh(ageMs: Long, cachedChina: Boolean?, china: Boolean): Boolean =
+    cachedChina == china && ageMs in 0 until 30 * 60 * 1000L
 
 class GameRepository(
     private val context: Context
 ) {
-    private val api: GameApi get() = RetrofitClient.gameApi
-    private val gson = com.google.gson.GsonBuilder().setPrettyPrinting().create()
-    private val PREFS_NAME = "game_cache"
-    private val KEY_CONFIG = "cached_config"
-    private val KEY_TIMESTAMP = "cache_timestamp"
-    private val CACHE_DURATION = 30 * 60 * 1000 // 30 minutes
+    private val gson = com.google.gson.Gson()
+    private val prefs by lazy { context.getSharedPreferences("game_cache", Context.MODE_PRIVATE) }
     private val gameDao = GameDatabase.getDatabase(context).gameDao()
+    private val KEY_TIMESTAMP = "cache_timestamp"
 
-    fun getGamesFlow(forceRefresh: Boolean = false): Flow<List<GameModel>> = flow {
-        // 1. Emits cached data immediately if it exists
-        val cachedConfig = getCachedConfig()
-        if (cachedConfig != null && !forceRefresh) {
-            android.util.Log.d("GameRepository", "Emitting cached config")
-            emit(combineWithLocalGames(cachedConfig))
-        }
-
-        // 2. Fetch from network
-        try {
-            val remoteConfig = if (Constants.isChinaRegion) {
-                fetchConfigViaGitCode()
-            } else {
-                val relativeUrl = Constants.REPO_CONFIG_URL
-                // Add timestamp to bypass CDN cache
-                val fullUrl = if (relativeUrl.contains("?")) {
-                    "$relativeUrl&t=${System.currentTimeMillis()}"
-                } else {
-                    "$relativeUrl?t=${System.currentTimeMillis()}"
-                }
-                android.util.Log.d("GameRepository", "Fetching remote config from Global URL: ${Constants.BASE_URL}$fullUrl")
-                api.getConfig(fullUrl)
-            }
-
-            android.util.Log.d("GameRepository", "RAW REMOTE CONFIG: $remoteConfig")
-            saveConfig(remoteConfig)
-            emit(combineWithLocalGames(remoteConfig))
-        } catch (e: Exception) {
-            android.util.Log.e("GameRepository", "Network fetch failed", e)
-            if (cachedConfig == null) {
-                emit(combineWithLocalGames(ConfigResponse("", LocalizedString("", ""), LocalizedString("", ""), emptyList())))
-            }
-        }
+    suspend fun cachedConfig(): ConfigResponse? = withContext(Dispatchers.IO) {
+        val json = prefs.getString("cached_config", null) ?: return@withContext null
+        runCatching { gson.fromJson(json, ConfigResponse::class.java) }.getOrNull()
     }
+
+    suspend fun refreshConfig(china: Boolean, hasCache: Boolean, force: Boolean): ConfigResponse? =
+        withContext(Dispatchers.IO) {
+            val age = System.currentTimeMillis() - prefs.getLong(KEY_TIMESTAMP, 0)
+            val source = if (prefs.contains("cached_cn")) prefs.getBoolean("cached_cn", false) else null
+            if (hasCache && !force && cacheIsFresh(age, source, china)) return@withContext null
+            try {
+                val result = if (china) fetchConfigViaGitCode() else {
+                    RetrofitClient.gameApi.getConfig(Constants.REPO_CONFIG_URL_GLOBAL)
+                }
+                prefs.edit().putString("cached_config", gson.toJson(result))
+                    .putBoolean("cached_cn", china)
+                    .putLong(KEY_TIMESTAMP, System.currentTimeMillis()).apply()
+                result
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("GameRepository", "Cannot refresh game list", e)
+                null
+            }
+        }
 
     private suspend fun fetchConfigViaGitCode(): ConfigResponse {
         val owner = "znm1145"
@@ -71,92 +64,19 @@ class GameRepository(
         return gson.fromJson(jsonString, ConfigResponse::class.java)
     }
 
-    private suspend fun combineWithLocalGames(config: ConfigResponse): List<GameModel> {
-        val remoteGames = config.games
-        android.util.Log.d("GameRepository", "Combining games. Remote games: ${remoteGames.size}")
-        remoteGames.forEach { 
-            android.util.Log.v("GameRepository", "Remote game: ${it.id}, score: ${it.hotScore}")
+    val localGames = gameDao.observeLocalGames().map { entities ->
+        entities.map { entity ->
+            GameModel(
+                id = entity.id, name = LocalizedString(entity.name, entity.name),
+                author = LocalizedString(entity.author, entity.author), engine = entity.engine,
+                hotScore = entity.hotScore, version = "Local", publishTime = "",
+                localCoverUri = entity.coverUri, packageName = entity.packageName, isLocal = true
+            )
         }
-
-        val allLocalEntities = gameDao.getAllLocalGames()
-        val validLocalGames = mutableListOf<GameModel>()
-        
-        allLocalEntities.forEach { entity ->
-            if (PackageUtils.isPackageInstalled(context, entity.packageName)) {
-                validLocalGames.add(
-                    GameModel(
-                        id = entity.id,
-                        name = LocalizedString(entity.name, entity.name),
-                        author = LocalizedString(entity.author, entity.author),
-                        engine = entity.engine,
-                        hotScore = entity.hotScore,
-                        version = "Local",
-                        publishTime = "",
-                        localCoverUri = entity.coverUri,
-                        packageName = entity.packageName,
-                        isLocal = true
-                    )
-                )
-            } else {
-                gameDao.deleteGame(entity)
-            }
-        }
-        return validLocalGames + remoteGames
-    }
-
-    fun getFullConfigFlow(forceRefresh: Boolean): Flow<ConfigResponse> = flow {
-        val cached = getCachedConfig()
-        if (cached != null) emit(cached)
-
-        val timestamp = getCacheTimestamp()
-        val isExpired = System.currentTimeMillis() - timestamp > CACHE_DURATION
-
-        if (forceRefresh || isExpired || cached == null) {
-            try {
-                val response = if (Constants.isChinaRegion) fetchConfigViaGitCode() else api.getConfig(Constants.REPO_CONFIG_URL)
-                saveConfig(response)
-                emit(response)
-            } catch (e: Exception) {
-                if (cached == null) {
-                    emit(ConfigResponse("", LocalizedString("", ""), LocalizedString("", ""), emptyList()))
-                }
-            }
-        }
-    }
-
-    suspend fun getGames(forceRefresh: Boolean = false): List<GameModel> {
-        val config = getFullConfig(forceRefresh)
-        return combineWithLocalGames(config)
-    }
-
-    suspend fun getFullConfig(forceRefresh: Boolean): ConfigResponse {
-        val cached = getCachedConfig()
-        val timestamp = getCacheTimestamp()
-        val isExpired = System.currentTimeMillis() - timestamp > CACHE_DURATION
-
-        if (!forceRefresh && cached != null && !isExpired) {
-            return cached
-        }
-
-        return try {
-            val response = if (Constants.isChinaRegion) fetchConfigViaGitCode() else api.getConfig(Constants.REPO_CONFIG_URL)
-            saveConfig(response)
-            response
-        } catch (e: Exception) {
-            cached ?: ConfigResponse("", LocalizedString("", ""), LocalizedString("", ""), emptyList())
-        }
-    }
-
-    private suspend fun getRemoteGames(forceRefresh: Boolean): List<GameModel> {
-        return getFullConfig(forceRefresh).games
     }
 
     suspend fun addLocalGame(game: GameEntity) {
         gameDao.insertGame(game)
-    }
-
-    suspend fun removeLocalGame(entity: GameEntity) {
-        gameDao.deleteGame(entity)
     }
 
     suspend fun removeLocalGameById(id: String) {
@@ -189,7 +109,6 @@ class GameRepository(
                 // The trigger provides the system packageName. 
                 // We compare it against the game's packageName OR its id (which is often related).
                 val gamePackage = game.packageName ?: PackageUtils.getPackageNameFromId(game.id)
-                android.util.Log.v("GameRepository", "Checking game: ${game.id}, gamePackage: $gamePackage against target: $packageName")
                 if (gamePackage == packageName || game.id == packageName) {
                     found = true
                     val newScore = game.hotScore + 1
@@ -241,41 +160,16 @@ class GameRepository(
             if (response.isSuccessful) {
                 android.util.Log.d("GameRepository", "Successfully incremented hot score for $packageName")
                 // Clear cache timestamp to force next refresh to be from network
-                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 prefs.edit().putLong(KEY_TIMESTAMP, 0L).apply()
             } else {
                 val errorBody = response.errorBody()?.string()
                 android.util.Log.e("GameRepository", "Failed to update hot score (V5): ${response.code()} $errorBody")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             android.util.Log.e("GameRepository", "Error in incrementHotScore", e)
         }
     }
 
-    fun getCachedConfig(): ConfigResponse? {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val json = prefs.getString(KEY_CONFIG, null)
-        return if (json != null) {
-            try {
-                gson.fromJson(json, ConfigResponse::class.java)
-            } catch (e: Exception) {
-                null
-            }
-        } else null
-    }
-
-    private fun getCacheTimestamp(): Long {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getLong(KEY_TIMESTAMP, 0L)
-    }
-
-    private fun saveConfig(config: ConfigResponse) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val json = gson.toJson(config)
-        android.util.Log.d("GameRepository", "Saving config to cache: $json")
-        prefs.edit()
-            .putString(KEY_CONFIG, json)
-            .putLong(KEY_TIMESTAMP, System.currentTimeMillis())
-            .apply()
-    }
 }

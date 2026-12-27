@@ -5,7 +5,7 @@ import androidx.room.*
 @Dao
 interface GameDao {
     @Query("SELECT * FROM local_games")
-    suspend fun getAllLocalGames(): List<GameEntity>
+    fun observeLocalGames(): kotlinx.coroutines.flow.Flow<List<GameEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertGame(game: GameEntity)

@@ -14,9 +14,12 @@ import com.au.launcher.MainActivity
 import com.au.launcher.R
 import com.au.launcher.utils.DownloadManager
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 
 class DownloadService : Service() {
-    private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val serviceScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+    private val active = linkedSetOf<String>()
     private lateinit var downloadManager: DownloadManager
     
     companion object {
@@ -41,43 +44,35 @@ class DownloadService : Service() {
             val url = intent.getStringExtra(EXTRA_URL) ?: return START_NOT_STICKY
             val fileName = intent.getStringExtra(EXTRA_FILE_NAME) ?: return START_NOT_STICKY
 
-            startForeground(NOTIFICATION_ID, createNotification(gameId, 0))
-            
+            if (!active.add(gameId)) return START_NOT_STICKY
+            if (active.size == 1) startForeground(NOTIFICATION_ID, createNotification(gameId, 0))
+            downloadManager.startDownload(gameId, url, fileName)
             serviceScope.launch {
-                observeDownloadState(gameId)
-                downloadManager.startDownload(gameId, url, fileName)
-            }
-        }
-        return START_NOT_STICKY
-    }
-
-    private fun observeDownloadState(gameId: String) {
-        serviceScope.launch {
-            downloadManager.downloadStates.collect { states ->
-                val state = states[gameId]
-                if (state != null) {
-                    when {
-                        state.isDownloading -> {
-                            updateNotification(gameId, state.progress)
-                        }
-                        state.isPaused -> {
-                            updateNotification(gameId, state.progress, isPaused = true)
-                            stopForeground(STOP_FOREGROUND_DETACH)
-                        }
-                        state.error != null -> {
-                            showFinishedNotification(gameId, false)
-                            stopForeground(STOP_FOREGROUND_DETACH)
-                            stopSelf()
-                        }
-                        state.progress >= 100 -> {
-                            showFinishedNotification(gameId, true)
-                            stopForeground(STOP_FOREGROUND_DETACH)
-                            stopSelf()
-                        }
+                var lastUpdate = android.os.SystemClock.elapsedRealtime()
+                var shown = 0
+                val final = downloadManager.observe(gameId).filterNotNull().first { state ->
+                    if (!state.isDownloading) return@first true
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (active.first() == gameId && shown != state.progress && now - lastUpdate >= 750) {
+                        updateNotification(gameId, state.progress)
+                        shown = state.progress
+                        lastUpdate = now
                     }
+                    false
+                }
+                active.remove(gameId)
+                if (!final.isPaused) showFinishedNotification(gameId, final.error == null)
+                val next = active.firstOrNull()
+                if (next != null) {
+                    updateNotification(next, downloadManager.getDownloadState(next)?.progress ?: 0)
+                } else {
+                    if (final.isPaused) updateNotification(gameId, final.progress, isPaused = true)
+                    stopForeground(if (final.isPaused) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
+                    stopSelf()
                 }
             }
         }
+        return START_NOT_STICKY
     }
 
     private fun createNotificationChannel() {

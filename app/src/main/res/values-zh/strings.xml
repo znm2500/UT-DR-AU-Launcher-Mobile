@@ -10,7 +10,6 @@
     <string name="tab_new">最新</string>
     <string name="loading">加载中...</string>
     <string name="no_games_found">未找到相关游戏</string>
-    <string name="scroll_to_load_more">▼ 滚动加载更多</string>
     <string name="settings_title">设置</string>
     <string name="settings_background">背景图片</string>
     <string name="settings_language">软件语言</string>
@@ -68,4 +67,6 @@
     <string name="view_mode_list">列表</string>
     <string name="clear_search">清除</string>
     <string name="back_to_top">▲ 顶部</string>
+    <string name="retry_download">重试</string>
+    <string name="more_actions">更多操作</string>
 </resources>

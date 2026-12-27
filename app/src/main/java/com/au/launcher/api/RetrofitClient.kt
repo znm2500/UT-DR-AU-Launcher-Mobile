@@ -10,15 +10,12 @@ object RetrofitClient {
         .addConverterFactory(GsonConverterFactory.create())
         .build()
 
-    var gameApi: GameApi = createRetrofit(Constants.BASE_URL).create(GameApi::class.java)
-        private set
+    val gameApi: GameApi by lazy {
+        createRetrofit(Constants.BASE_URL_GLOBAL).create(GameApi::class.java)
+    }
 
     val gitCodeApi: GameApi by lazy {
         createRetrofit("https://api.gitcode.com/api/v5/").create(GameApi::class.java)
-    }
-
-    fun refreshApi() {
-        gameApi = createRetrofit(Constants.BASE_URL).create(GameApi::class.java)
     }
 
     val webhookApi: WebhookApi by lazy {

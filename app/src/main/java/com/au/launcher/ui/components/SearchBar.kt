@@ -18,6 +18,8 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -46,12 +48,15 @@ fun TopSearchBar(
     val viewModeColor = if (isViewModePressed) Highlight else White
 
     val focusManager = LocalFocusManager.current
+    val clearLabel = stringResource(R.string.clear_search)
+    val menuLabel = stringResource(R.string.more_actions)
+    val toggleLabel = stringResource(if (viewMode == "GRID") R.string.view_mode_list else R.string.view_mode_grid)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -59,6 +64,7 @@ fun TopSearchBar(
         Box(
             modifier = Modifier
                 .weight(1f)
+                .heightIn(min = 48.dp)
                 .border(5.dp, White, RectangleShape)
                 .background(Black)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -76,6 +82,8 @@ fun TopSearchBar(
                         Text(
                             text = stringResource(R.string.search_hint),
                             color = DimText,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             fontSize = 14.sp,
                             fontFamily = FzxsFontFamily
                         )
@@ -103,7 +111,8 @@ fun TopSearchBar(
                 if (query.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .padding(start = 6.dp)
+                            .size(32.dp)
+                            .semantics { contentDescription = clearLabel }
                             .clickable {
                                 com.au.launcher.utils.SoundHelper.playClick()
                                 onQueryChange("")
@@ -125,7 +134,8 @@ fun TopSearchBar(
         // View Mode Toggle Button
         Box(
             modifier = Modifier
-                .size(44.dp)
+                .size(48.dp)
+                .semantics { contentDescription = toggleLabel }
                 .border(5.dp, viewModeColor, RectangleShape)
                 .background(Black)
                 .clickable(
@@ -168,7 +178,8 @@ fun TopSearchBar(
         // Menu Trigger
         Box(
             modifier = Modifier
-                .size(44.dp)
+                .size(48.dp)
+                .semantics { contentDescription = menuLabel }
                 .border(5.dp, triggerColor, RectangleShape)
                 .background(Black)
                 .clickable(

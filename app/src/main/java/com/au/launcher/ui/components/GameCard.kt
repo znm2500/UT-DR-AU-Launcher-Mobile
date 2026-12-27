@@ -1,6 +1,5 @@
 package com.au.launcher.ui.components
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,373 +12,102 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.au.launcher.R
+import com.au.launcher.api.GameModel
 import com.au.launcher.ui.theme.*
-import com.au.launcher.utils.Constants
 import com.au.launcher.utils.DownloadState
+import com.au.launcher.utils.SoundHelper
+import kotlinx.coroutines.flow.StateFlow
 
-enum class GameStatus {
-    INSTALLED, DOWNLOADABLE, DOWNLOADING
-}
-
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun GameCard(
-    id: String,
-    name: String,
-    author: String,
-    engine: String,
-    status: GameStatus,
-    coverUrl: String? = null,
-    downloadState: DownloadState? = null,
-    isLocal: Boolean = false,
-    onActionClick: () -> Unit,
-    onRemoveClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+internal fun GameCard(
+    game: GameModel, language: String, compact: Boolean, spec: CoverSpec,
+    installed: Boolean, download: StateFlow<DownloadState?>,
+    onAction: (GameModel) -> Unit, onRemove: (String) -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val contentColor = if (isPressed) Highlight else White
-
-    val fallbackUrls = remember(id, coverUrl, Constants.isChinaRegion) {
-        val list = mutableListOf<String>()
-        if (!coverUrl.isNullOrEmpty()) {
-            list.add(coverUrl)
-        }
-        
-        if (Constants.isChinaRegion) {
-            val token = com.au.launcher.BuildConfig.GITCODE_TOKEN
-            list.add("${Constants.IMAGE_BASE_URL_CN_API}${id}.webp?ref=data&access_token=$token")
-            list.add("${Constants.IMAGE_BASE_URL_CN}${id}.webp")
-            list.add("${Constants.IMAGE_BASE_URL_GLOBAL}${id}.webp")
-        } else {
-            list.add("${Constants.IMAGE_BASE_URL_GLOBAL}${id}.webp")
-            list.add("${Constants.IMAGE_BASE_URL_CN}${id}.webp")
-        }
-        list
-    }
-
+    val name = game.name.get(language)
+    val borderWidth = 5.dp
+    val localActions = if (game.isLocal) Modifier.combinedClickable(
+        onClick = { onAction(game) },
+        onLongClick = { SoundHelper.playConfirm(); onRemove(game.id) }
+    ) else Modifier
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(bottom = 12.dp)
-            .border(4.dp, White)
-            .background(CardBg)
-            .combinedClickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {},
-                onLongClick = if (isLocal) { {
-                    com.au.launcher.utils.SoundHelper.playConfirm()
-                    onRemoveClick?.invoke()
-                } } else null
-            )
+        Modifier.fillMaxWidth().border(borderWidth, White).background(CardBg).then(localActions)
     ) {
-        // Cover Image: Height 130dp for high readability in single-column layout
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(130.dp)
-        ) {
-            FallbackImage(
-                urls = fallbackUrls,
-                defaultResId = R.drawable.ic_default_cover,
-                modifier = Modifier.fillMaxSize(),
-                contentDescription = name,
-                contentScale = ContentScale.Crop
-            )
+        if (!compact) {
+            GameCover(game, spec, name, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+            HorizontalDivider(thickness = borderWidth, color = White)
         }
-
-        HorizontalDivider(thickness = 4.dp, color = White)
-
-        // Info & Action Container
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
+            Modifier.fillMaxWidth().padding(
+                start = 10.dp, end = 10.dp, top = if (compact) 9.dp else 5.dp,
+                bottom = if (compact) 9.dp else 5.dp + borderWidth
+            ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = name,
-                    color = White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FzxsFontFamily,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Text(
-                    text = "by $author [$engine]",
-                    color = DimText,
-                    fontSize = 12.sp,
-                    fontFamily = FzxsFontFamily,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            if (compact) GameCover(game, spec, name, Modifier.size(64.dp).border(2.dp, White))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(name, color = White, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold,
+                    fontFamily = FzxsFontFamily, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(game.author.get(language) + "  /  " + game.engine,
+                    color = DimText, fontSize = 13.sp, lineHeight = 16.sp, fontFamily = FzxsFontFamily,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-
-            val buttonText = when {
-                status == GameStatus.INSTALLED -> stringResource(R.string.play)
-                status == GameStatus.DOWNLOADING -> {
-                    if (downloadState?.isPaused == true) stringResource(R.string.resume)
-                    else "${downloadState?.progress ?: 0}%"
-                }
-                else -> stringResource(R.string.get)
-            }
-
-            Box(
-                modifier = Modifier
-                    .width(80.dp)
-                    .height(36.dp)
-                    .border(3.dp, contentColor)
-                    .background(Black)
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = null
-                    ) { 
-                        com.au.launcher.utils.SoundHelper.playClick()
-                        onActionClick() 
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                if (status == GameStatus.DOWNLOADING && downloadState != null) {
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .padding(2.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(fraction = (downloadState.progress / 100f).coerceIn(0f, 1f))
-                                .background(Highlight.copy(alpha = 0.5f))
-                        )
-                    }
-                }
-
-                Text(
-                    text = buttonText,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FzxsFontFamily,
-                    color = contentColor
-                )
-            }
+            GameAction(installed, download) { onAction(game) }
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun GameListItem(
-    id: String,
-    name: String,
-    author: String,
-    engine: String,
-    status: GameStatus,
-    coverUrl: String? = null,
-    downloadState: DownloadState? = null,
-    isLocal: Boolean = false,
-    onActionClick: () -> Unit,
-    onRemoveClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val contentColor = if (isPressed) Highlight else White
-
-    val fallbackUrls = remember(id, coverUrl, Constants.isChinaRegion) {
-        val list = mutableListOf<String>()
-        if (!coverUrl.isNullOrEmpty()) {
-            list.add(coverUrl)
-        }
-        
-        if (Constants.isChinaRegion) {
-            val token = com.au.launcher.BuildConfig.GITCODE_TOKEN
-            list.add("${Constants.IMAGE_BASE_URL_CN_API}${id}.webp?ref=data&access_token=$token")
-            list.add("${Constants.IMAGE_BASE_URL_CN}${id}.webp")
-            list.add("${Constants.IMAGE_BASE_URL_GLOBAL}${id}.webp")
-        } else {
-            list.add("${Constants.IMAGE_BASE_URL_GLOBAL}${id}.webp")
-            list.add("${Constants.IMAGE_BASE_URL_CN}${id}.webp")
-        }
-        list
+private fun GameAction(installed: Boolean, download: StateFlow<DownloadState?>, onClick: () -> Unit) {
+    // Only this button subscribes to its game's progress.
+    val state = if (installed) null else download.collectAsStateWithLifecycle().value
+    val interactions = remember { MutableInteractionSource() }
+    val pressed by interactions.collectIsPressedAsState()
+    val active = state?.isDownloading == true
+    val paused = state?.isPaused == true
+    val label = when {
+        installed -> stringResource(R.string.play)
+        paused -> stringResource(R.string.resume)
+        state?.error != null -> stringResource(R.string.retry_download)
+        active -> if (state.totalBytes > 0) "Ⅱ " + state.progress + "%" else stringResource(R.string.pause)
+        else -> stringResource(R.string.get)
     }
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(bottom = 8.dp)
-            .border(4.dp, White)
-            .background(CardBg)
-            .combinedClickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {},
-                onLongClick = if (isLocal) { {
-                    com.au.launcher.utils.SoundHelper.playConfirm()
-                    onRemoveClick?.invoke()
-                } } else null
-            )
-            .padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    val color = when {
+        pressed -> Highlight
+        installed -> Playing
+        paused -> Color(0xFFFFB55A)
+        state?.error != null -> Color(0xFFFF8080)
+        else -> White
+    }
+    val description = if (active && state.totalBytes > 0) stringResource(R.string.pause) + " " + state.progress + "%" else label
+    Box(
+        Modifier.width(88.dp).heightIn(min = 48.dp)
+            .semantics { contentDescription = description }
+            .clickable(interactionSource = interactions, indication = null) {
+                SoundHelper.playClick()
+                onClick()
+            }.padding(vertical = 5.dp).border(3.dp, if (pressed) Highlight else White)
+            .background(Black).padding(3.dp),
+        contentAlignment = Alignment.Center
     ) {
-        // Thumbnail Image (Square 64x64dp)
-        Box(
-            modifier = Modifier
-                .size(64.dp)
-                .border(2.dp, White)
-        ) {
-            FallbackImage(
-                urls = fallbackUrls,
-                defaultResId = R.drawable.ic_default_cover,
-                modifier = Modifier.fillMaxSize(),
-                contentDescription = name,
-                contentScale = ContentScale.Crop
-            )
-        }
-
-        // Info Section
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(
-                text = name,
-                color = White,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FzxsFontFamily,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Text(
-                text = "by $author [$engine]",
-                color = DimText,
-                fontSize = 12.sp,
-                fontFamily = FzxsFontFamily,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        val buttonText = when {
-            status == GameStatus.INSTALLED -> stringResource(R.string.play)
-            status == GameStatus.DOWNLOADING -> {
-                if (downloadState?.isPaused == true) stringResource(R.string.resume)
-                else "${downloadState?.progress ?: 0}%"
+        Text(label, color = color, fontFamily = FzxsFontFamily, fontWeight = FontWeight.Bold,
+            fontSize = 14.sp, lineHeight = 18.sp, modifier = Modifier.padding(vertical = 5.dp))
+        if (active || paused) {
+            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(TabBorder)) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth((state?.progress ?: 0) / 100f)
+                    .background(if (paused) color else Highlight))
             }
-            else -> stringResource(R.string.get)
         }
-
-        // Action Button
-        Box(
-            modifier = Modifier
-                .width(80.dp)
-                .height(36.dp)
-                .border(3.dp, contentColor)
-                .background(Black)
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null
-                ) { 
-                    com.au.launcher.utils.SoundHelper.playClick()
-                    onActionClick() 
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            if (status == GameStatus.DOWNLOADING && downloadState != null) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .padding(2.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(fraction = (downloadState.progress / 100f).coerceIn(0f, 1f))
-                            .background(Highlight.copy(alpha = 0.5f))
-                    )
-                }
-            }
-
-            Text(
-                text = buttonText,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FzxsFontFamily,
-                color = contentColor
-            )
-        }
-    }
-}
-
-/**
- * 支持多 URL 自动回退的图片组件
- * @param urls 图片地址列表（按优先级排序）
- * @param defaultResId 所有地址都失败时显示的本地资源 ID
- */
-@Composable
-private fun FallbackImage(
-    urls: List<String>,
-    defaultResId: Int,
-    modifier: Modifier = Modifier,
-    contentDescription: String? = null,
-    contentScale: ContentScale = ContentScale.Fit,
-) {
-    val context = LocalContext.current
-    var currentIndex by remember(urls) { mutableIntStateOf(0) }
-    val currentUrl = urls.getOrNull(currentIndex)
-
-    if (currentUrl == null) {
-        androidx.compose.foundation.Image(
-            painter = painterResource(defaultResId),
-            contentDescription = contentDescription,
-            modifier = modifier,
-            contentScale = contentScale
-        )
-    } else {
-        val cacheKey = remember(currentUrl) { currentUrl.substringBefore("?") }
-        val model = remember(currentUrl) {
-            ImageRequest.Builder(context)
-                .data(currentUrl)
-                .diskCacheKey(cacheKey)
-                .memoryCacheKey(cacheKey)
-                .placeholderMemoryCacheKey(cacheKey)
-                .allowHardware(false)
-                .listener(
-                    onError = { _, _ ->
-                        if (currentIndex < urls.size - 1) {
-                            currentIndex++
-                        }
-                    }
-                )
-                .build()
-        }
-
-        AsyncImage(
-            model = model,
-            contentDescription = contentDescription,
-            modifier = modifier,
-            contentScale = contentScale,
-            placeholder = painterResource(R.drawable.ic_default_cover),
-            error = painterResource(defaultResId),
-            filterQuality = androidx.compose.ui.graphics.FilterQuality.Low
-        )
     }
 }

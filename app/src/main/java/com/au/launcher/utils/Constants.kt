@@ -20,7 +20,7 @@ object Constants {
     const val UPDATE_PAGE_URL_GLOBAL = "https://github.com/znm2500/UT-DR-AU-Launcher-Mobile/releases"
     const val UPDATE_PAGE_URL_CN = "https://1815094438.share.123pan.cn/123pan/lV6eVv-XzyHh"
 
-    var isChinaRegion = false
+    @Volatile var isChinaRegion = false
 
     val BASE_URL: String
         get() = if (isChinaRegion) BASE_URL_CN else BASE_URL_GLOBAL

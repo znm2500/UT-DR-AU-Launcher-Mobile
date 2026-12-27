@@ -2,8 +2,6 @@ package com.au.launcher.utils
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import androidx.core.content.FileProvider
 import androidx.datastore.core.DataStore
@@ -14,11 +12,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okio.Buffer
 import java.io.File
-import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+
 private val Context.dataStore by preferencesDataStore(
     name = "downloads"
 )
@@ -28,11 +25,8 @@ data class DownloadState(
     val progress: Int = 0,
     val downloadedBytes: Long = 0,
     val totalBytes: Long = 0,
-    val downloadId: Long? = null,
     val error: String? = null
 )
-
-private class PauseException : IOException("Download paused")
 
 class DownloadManager private constructor(private val context: Context) {
 
@@ -47,198 +41,82 @@ class DownloadManager private constructor(private val context: Context) {
         }
     }
 
-    private val _downloadStates = MutableStateFlow<Map<String, DownloadState>>(emptyMap())
-    val downloadStates: StateFlow<Map<String, DownloadState>> = _downloadStates
-
-    private val downloadStatesMap = mutableMapOf<String, DownloadState>()
-    private val downloadJobs = mutableMapOf<String, Job>()
+    private val states = ConcurrentHashMap<String, MutableStateFlow<DownloadState?>>()
+    private val transfers = mutableMapOf<String, DownloadTransfer>()
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-
-    private val okHttpClient = OkHttpClient.Builder()
+    private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
-
-    // 直接创建 DataStore，不需要扩展属性
     private val persistence = DownloadPersistence(context.dataStore)
+
+    private fun stateFor(id: String) = states.computeIfAbsent(id) { MutableStateFlow(null) }
+    fun observe(id: String): StateFlow<DownloadState?> = stateFor(id)
+    fun getDownloadState(id: String) = states[id]?.value
 
     init {
         scope.launch {
-            restorePendingDownloads()
+            for (record in persistence.getAll()) {
+                val length = File(record.savePath).length()
+                val bytes = record.downloadedBytes.coerceIn(0, length)
+                stateFor(record.gameId).compareAndSet(null, snapshot(bytes, record.totalBytes, paused = true))
+            }
         }
     }
 
+    @Synchronized
     fun startDownload(gameId: String, url: String, fileName: String) {
-        val existing = downloadStatesMap[gameId]
-        when {
-            existing?.isPaused == true -> {
-                resumeDownload(gameId, url, fileName)
+        if (gameId in transfers) return
+        val transfer = DownloadTransfer(client)
+        transfers[gameId] = transfer
+        val state = stateFor(gameId)
+        val previous = state.value?.takeUnless { it.progress == 100 } ?: DownloadState()
+        state.value = previous.copy(isDownloading = true, isPaused = false, error = null)
+        scope.launch {
+            val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+            val file = File(dir, fileName)
+            val checkpoint: suspend (Long, Long) -> Unit = { bytes, total ->
+                persistence.save(gameId, url, bytes, total, file.absolutePath)
             }
-            existing?.isDownloading == true -> {
-                pauseDownload(gameId)
+            var failure: String? = null
+            try {
+                val saved = persistence.load(gameId)?.takeIf { it.url == url && it.savePath == file.absolutePath }
+                transfer.run(url, file, saved?.downloadedBytes ?: 0, saved?.totalBytes ?: -1,
+                    progress = { bytes, total -> state.value = snapshot(bytes, total) },
+                    checkpoint = checkpoint
+                )
+                if (!transfer.paused) persistence.remove(gameId)
+            } catch (e: Exception) {
+                failure = e.message ?: "Download failed"
+                if (!transfer.paused) android.util.Log.e("DownloadManager", "Download failed for $gameId", e)
             }
-            else -> {
-                startNewDownload(gameId, url, fileName)
-            }
-        }
-    }
-
-    private fun startNewDownload(gameId: String, url: String, fileName: String) {
-        val saveDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-        val savePath = File(saveDir, fileName).absolutePath
-
-        val initialState = DownloadState(
-            isDownloading = true,
-            isPaused = false,
-            progress = 0,
-            downloadedBytes = 0,
-            totalBytes = 0
-        )
-        downloadStatesMap[gameId] = initialState
-        _downloadStates.value = downloadStatesMap.toMap()
-
-        val job = scope.launch {
-            performDownload(gameId, url, savePath)
-        }
-        downloadJobs[gameId] = job
-    }
-
-    private suspend fun performDownload(gameId: String, url: String, savePath: String) {
-        val record = persistence.load(gameId)
-        var startByte = record?.downloadedBytes ?: 0L
-        val totalBytesFromRecord = record?.totalBytes ?: -1L
-
-        val request = Request.Builder()
-            .url(url)
-            .addHeader("Range", "bytes=$startByte-")
-            .build()
-
-        var isPausedByUser = false
-
-        try {
-            val response = okHttpClient.newCall(request).execute()
-            if (!response.isSuccessful) {
-                throw IOException("Server error: ${response.code}")
-            }
-
-            val contentLength = response.body?.contentLength() ?: -1L
-            val totalBytes = if (contentLength > 0) startByte + contentLength else totalBytesFromRecord
-
-            val file = File(savePath)
-            file.parentFile?.mkdirs()
-            val raf = java.io.RandomAccessFile(file, "rw")
-            raf.seek(startByte)
-
-            response.body?.source()?.use { source ->
-                val buffer = Buffer()
-                var bytesRead: Long
-                while (source.read(buffer, 8192).also { bytesRead = it } != -1L) {
-                    if (downloadJobs[gameId]?.isCancelled == true) {
-                        isPausedByUser = true
-                        break
-                    }
-                    raf.write(buffer.readByteArray(), 0, bytesRead.toInt())
-                    startByte += bytesRead
-
-                    val progress = if (totalBytes > 0) (startByte * 100 / totalBytes).toInt() else 0
-                    val currentState = downloadStatesMap[gameId] ?: break
-                    val newState = currentState.copy(
-                        progress = progress,
-                        downloadedBytes = startByte,
-                        totalBytes = totalBytes
-                    )
-                    downloadStatesMap[gameId] = newState
-                    _downloadStates.value = downloadStatesMap.toMap()
-
-                    persistence.save(gameId, url, startByte, totalBytes, savePath)
-                    buffer.clear()
+            val complete = !transfer.paused && failure == null
+            if (!complete && transfer.opened) {
+                runCatching { checkpoint(transfer.bytes, transfer.total) }.onFailure {
+                    android.util.Log.e("DownloadManager", "Cannot save progress", it)
                 }
             }
-            raf.close()
-
-            if (isPausedByUser) {
-                val pausedState = downloadStatesMap[gameId]?.copy(
-                    isDownloading = false,
-                    isPaused = true
-                ) ?: return
-                downloadStatesMap[gameId] = pausedState
-                _downloadStates.value = downloadStatesMap.toMap()
-            } else {
-                android.util.Log.d("DownloadManager", "Download complete: $gameId, savePath: $savePath")
-                val completedState = downloadStatesMap[gameId]?.copy(
-                    isDownloading = false,
-                    isPaused = false,
-                    progress = 100,
-                    downloadedBytes = totalBytes,
-                    totalBytes = totalBytes
-                ) ?: return
-                downloadStatesMap[gameId] = completedState
-                _downloadStates.value = downloadStatesMap.toMap()
-                persistence.remove(gameId)
-                
-                // Use Main dispatcher for UI-related activity start
-                withContext(Dispatchers.Main) {
-                    installApk(savePath, gameId)
-                }
+            val finalState = when {
+                complete -> DownloadState(progress = 100, downloadedBytes = transfer.bytes, totalBytes = transfer.bytes)
+                transfer.paused -> snapshot(transfer.bytes, transfer.total, paused = true)
+                else -> snapshot(transfer.bytes, transfer.total).copy(isDownloading = false, error = failure)
             }
-        } catch (e: Exception) {
-            android.util.Log.e("DownloadManager", "Download error: ${e.message}", e)
-            if (downloadJobs[gameId]?.isCancelled == true) {
-                val pausedState = downloadStatesMap[gameId]?.copy(
-                    isDownloading = false,
-                    isPaused = true
-                ) ?: return
-                downloadStatesMap[gameId] = pausedState
-                _downloadStates.value = downloadStatesMap.toMap()
-            } else {
-                val errorState = downloadStatesMap[gameId]?.copy(
-                    isDownloading = false,
-                    isPaused = false,
-                    error = e.message
-                ) ?: return
-                downloadStatesMap[gameId] = errorState
-                _downloadStates.value = downloadStatesMap.toMap()
+            synchronized(this@DownloadManager) {
+                transfers.remove(gameId)
+                state.value = finalState
             }
-        } finally {
-            downloadJobs.remove(gameId)
+            if (complete) withContext(Dispatchers.Main) { installApk(file.absolutePath, gameId) }
         }
     }
 
+    private fun snapshot(bytes: Long, total: Long, paused: Boolean = false) = DownloadState(
+        isDownloading = !paused, isPaused = paused, downloadedBytes = bytes, totalBytes = total,
+        progress = if (total > 0) (bytes * 100 / total).toInt().coerceIn(0, 99) else 0
+    )
+
+    @Synchronized
     fun pauseDownload(gameId: String) {
-        downloadJobs[gameId]?.cancel()
-    }
-
-    private fun resumeDownload(gameId: String, url: String, fileName: String) {
-        val existing = downloadStatesMap[gameId] ?: return
-        if (!existing.isPaused) return
-
-        val saveDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-        val savePath = File(saveDir, fileName).absolutePath
-
-        val resumedState = existing.copy(isDownloading = true, isPaused = false)
-        downloadStatesMap[gameId] = resumedState
-        _downloadStates.value = downloadStatesMap.toMap()
-
-        val job = scope.launch {
-            performDownload(gameId, url, savePath)
-        }
-        downloadJobs[gameId] = job
-    }
-
-    private suspend fun restorePendingDownloads() {
-        val records = persistence.getAll()
-        for (record in records) {
-            val state = DownloadState(
-                isDownloading = false,
-                isPaused = true,
-                progress = if (record.totalBytes > 0) (record.downloadedBytes * 100 / record.totalBytes).toInt() else 0,
-                downloadedBytes = record.downloadedBytes,
-                totalBytes = record.totalBytes,
-                downloadId = null
-            )
-            downloadStatesMap[record.gameId] = state
-        }
-        _downloadStates.value = downloadStatesMap.toMap()
+        transfers[gameId]?.pause()
     }
 
     private fun installApk(filePath: String, gameId: String) {
@@ -272,15 +150,6 @@ class DownloadManager private constructor(private val context: Context) {
         } catch (e: Exception) {
             android.util.Log.e("DownloadManager", "Failed to start install activity", e)
         }
-
-        downloadStatesMap.remove(gameId)
-        _downloadStates.value = downloadStatesMap.toMap()
-    }
-
-    fun getDownloadState(gameId: String): DownloadState? = downloadStatesMap[gameId]
-
-    fun cleanup() {
-        scope.cancel()
     }
 
     private inner class DownloadPersistence(private val dataStore: DataStore<Preferences>) {
@@ -301,8 +170,8 @@ class DownloadManager private constructor(private val context: Context) {
                 return DownloadRecord(
                     gameId = gameId,
                     url = parts[0],
-                    downloadedBytes = parts[1].toLong(),
-                    totalBytes = parts[2].toLong(),
+                    downloadedBytes = parts[1].toLongOrNull() ?: 0L,
+                    totalBytes = parts[2].toLongOrNull() ?: -1L,
                     savePath = parts[3]
                 )
             }
@@ -326,8 +195,8 @@ class DownloadManager private constructor(private val context: Context) {
                     DownloadRecord(
                         gameId = gameId,
                         url = parts[0],
-                        downloadedBytes = parts[1].toLong(),
-                        totalBytes = parts[2].toLong(),
+                        downloadedBytes = parts[1].toLongOrNull() ?: 0L,
+                        totalBytes = parts[2].toLongOrNull() ?: -1L,
                         savePath = parts[3]
                     )
                 } else null

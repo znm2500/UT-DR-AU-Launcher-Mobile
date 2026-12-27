@@ -20,10 +20,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -32,14 +30,14 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.AsyncImage
 import com.au.launcher.R
 import com.au.launcher.api.GameRepository
 import com.au.launcher.db.GameEntity
 import com.au.launcher.ui.theme.*
 import com.au.launcher.utils.Constants
 import com.au.launcher.utils.PackageUtils
-import com.au.launcher.viewmodel.SettingsViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
@@ -90,7 +88,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         
         errorMessage = ""
         viewModelScope.launch {
-            val savedCoverPath = imgUri?.let { saveCoverLocally(it) } ?: Constants.DEFAULT_COVER
+            val savedCoverPath = imgUri?.let { uri -> withContext(Dispatchers.IO) { saveCoverLocally(uri) } } ?: Constants.DEFAULT_COVER
             
             val entity = GameEntity(
                 id = "local_${UUID.randomUUID()}",
@@ -117,8 +115,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
 @Composable
 fun ImportScreen(
     onBack: () -> Unit,
-    viewModel: ImportViewModel = viewModel(),
-    settingsViewModel: SettingsViewModel = viewModel()
+    viewModel: ImportViewModel = viewModel()
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
@@ -126,23 +123,21 @@ fun ImportScreen(
     
     var showAppSelector by remember { mutableStateOf(false) }
 
-    val bgImageUri by settingsViewModel.bgImageUri.collectAsState()
-    val bgBlur by settingsViewModel.bgBlur.collectAsState()
-    val bgOpacity by settingsViewModel.bgOpacity.collectAsState()
-    val maskColorInt by settingsViewModel.maskColor.collectAsState()
-
     val errorSelectApp = stringResource(R.string.import_error_select_app)
     val errorFillName = stringResource(R.string.import_error_fill_name)
 
     if (showAppSelector) {
-        val apps = remember { PackageUtils.getInstalledApps(context) }
+        val apps by produceState<List<com.au.launcher.utils.AppInfo>?>(null, context) {
+            value = withContext(Dispatchers.IO) { PackageUtils.getInstalledApps(context) }
+        }
         AlertDialog(
             onDismissRequest = { showAppSelector = false },
             confirmButton = {},
             title = { Text(stringResource(R.string.import_select_app), color = White, fontFamily = FzxsFontFamily) },
             text = {
+                if (apps == null) Text(stringResource(R.string.loading), color = Highlight)
                 LazyColumn(modifier = Modifier.heightIn(max = 400.dp)) {
-                    items(apps) { app ->
+                    items(apps.orEmpty(), key = { it.packageName }) { app ->
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -200,17 +195,7 @@ fun ImportScreen(
         )
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(Black)) {
-        if (bgImageUri != null) {
-            AsyncImage(
-                model = bgImageUri,
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize().blur(bgBlur.dp),
-                contentScale = ContentScale.Crop
-            )
-            Box(modifier = Modifier.fillMaxSize().background(Color(maskColorInt).copy(alpha = 1f - bgOpacity)))
-        }
-
+    Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             topBar = {
                 Row(

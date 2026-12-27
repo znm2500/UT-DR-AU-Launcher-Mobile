@@ -20,7 +20,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
@@ -40,7 +39,6 @@ import com.au.launcher.BuildConfig
 import com.au.launcher.R
 import com.au.launcher.api.*
 import com.au.launcher.ui.theme.*
-import com.au.launcher.viewmodel.SettingsViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -162,17 +160,11 @@ class UploadViewModel : ViewModel() {
 @Composable
 fun UploadScreen(
     onBack: () -> Unit,
-    viewModel: UploadViewModel = viewModel(),
-    settingsViewModel: SettingsViewModel = viewModel()
+    viewModel: UploadViewModel = viewModel()
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
     val imgLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { viewModel.imgUri = it }
-
-    val bgImageUri by settingsViewModel.bgImageUri.collectAsState()
-    val bgBlur by settingsViewModel.bgBlur.collectAsState()
-    val bgOpacity by settingsViewModel.bgOpacity.collectAsState()
-    val maskColorInt by settingsViewModel.maskColor.collectAsState()
 
     val statusFillFields = stringResource(R.string.upload_status_fill_fields)
     val statusUploading = stringResource(R.string.upload_status_uploading)
@@ -228,23 +220,7 @@ fun UploadScreen(
         )
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(Black)) {
-        if (bgImageUri != null) {
-            AsyncImage(
-                model = bgImageUri,
-                contentDescription = null,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(bgBlur.dp),
-                contentScale = ContentScale.Crop
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(maskColorInt).copy(alpha = 1f - bgOpacity))
-            )
-        }
-
+    Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             topBar = {
                 Row(

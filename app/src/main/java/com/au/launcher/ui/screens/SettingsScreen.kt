@@ -16,18 +16,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.AsyncImage
 import com.au.launcher.R
 import com.au.launcher.ui.theme.*
 import com.au.launcher.viewmodel.SettingsViewModel
@@ -64,26 +61,7 @@ fun SettingsScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(Black)) {
-        // Background Image Layer
-        if (bgImageUri != null) {
-            AsyncImage(
-                model = bgImageUri,
-                contentDescription = null,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(bgBlur.dp),
-                contentScale = ContentScale.Crop
-            )
-            
-            // Mask/Overlay Layer
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(maskColorInt).copy(alpha = 1f - bgOpacity))
-            )
-        }
-
+    Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             topBar = {
                 Row(

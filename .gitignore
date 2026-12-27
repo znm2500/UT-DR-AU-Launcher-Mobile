@@ -1,5 +1,6 @@
 *.iml
 .gradle
+.kotlin/
 /local.properties
 /.idea/caches
 /.idea/libraries
@@ -9,6 +10,12 @@
 /.idea/assetWizardSettings.xml
 .DS_Store
 /build
+/app/debug/
+/app/release/
+*.apk
+*.aab
+*.apks
+*.idsig
 /captures
 .externalNativeBuild
 .cxx
