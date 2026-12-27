@@ -22,8 +22,8 @@ android {
         applicationId = "com.au.launcher"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.2.7"
+        versionCode = 4
+        versionName = "0.2.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GITCODE_TOKEN", "\"$gitcodeToken\"")
